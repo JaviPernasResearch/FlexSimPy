@@ -17,6 +17,7 @@ struct Controller {
     //static const int LAUNCH_INTERPROCESS = 2; // not implemented
     int concurrencyType = LAUNCH_ASYNCHRONOUS;
     std::thread flexSimThread;
+    std::exception_ptr threadException = nullptr;
     std::mutex awaitMutex;
     std::condition_variable awaitCondition;
     PyObject* awaitValue = nullptr;

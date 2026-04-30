@@ -71,12 +71,55 @@ bool PyPlatform::isDirectory(const char* dir)
 std::string PyPlatform::findFlexSimDir()
 {
 	const char* searchPaths[] = {
+		// 2026
+		"C:\\Program Files\\FlexSim 2026 Update 2\\",
+		"C:\\Program Files\\FlexSim 2026 Update 1\\",
+		"C:\\Program Files\\FlexSim 2026\\",
+		"D:\\Program Files\\FlexSim 2026 Update 2\\",
+		"D:\\Program Files\\FlexSim 2026 Update 1\\",
+		"D:\\Program Files\\FlexSim 2026\\",
+		// 2025
+		"C:\\Program Files\\FlexSim 2025 Update 2\\",
+		"C:\\Program Files\\FlexSim 2025 Update 1\\",
+		"C:\\Program Files\\FlexSim 2025\\",
+		"D:\\Program Files\\FlexSim 2025 Update 2\\",
+		"D:\\Program Files\\FlexSim 2025 Update 1\\",
+		"D:\\Program Files\\FlexSim 2025\\",
+		// 2024
+		"C:\\Program Files\\FlexSim 2024 Update 2\\",
+		"C:\\Program Files\\FlexSim 2024 Update 1\\",
 		"C:\\Program Files\\FlexSim 2024\\",
+		"D:\\Program Files\\FlexSim 2024 Update 2\\",
+		"D:\\Program Files\\FlexSim 2024 Update 1\\",
+		"D:\\Program Files\\FlexSim 2024\\",
+		// 2023
 		"C:\\Program Files\\FlexSim 2023 Update 2\\",
 		"C:\\Program Files\\FlexSim 2023 Update 1\\",
 		"C:\\Program Files\\FlexSim 2023\\",
+		"D:\\Program Files\\FlexSim 2023 Update 2\\",
+		"D:\\Program Files\\FlexSim 2023 Update 1\\",
+		"D:\\Program Files\\FlexSim 2023\\",
+		// 2022
 		"C:\\Program Files\\FlexSim 2022 Update 2\\",
 		"C:\\Program Files\\FlexSim 2022 Update 1\\",
+		"C:\\Program Files\\FlexSim 2022\\",
+		"D:\\Program Files\\FlexSim 2022 Update 2\\",
+		"D:\\Program Files\\FlexSim 2022 Update 1\\",
+		"D:\\Program Files\\FlexSim 2022\\",
+		// 2021
+		"C:\\Program Files\\FlexSim 2021 Update 2\\",
+		"C:\\Program Files\\FlexSim 2021 Update 1\\",
+		"C:\\Program Files\\FlexSim 2021\\",
+		"D:\\Program Files\\FlexSim 2021 Update 2\\",
+		"D:\\Program Files\\FlexSim 2021 Update 1\\",
+		"D:\\Program Files\\FlexSim 2021\\",
+		// 2020
+		"C:\\Program Files\\FlexSim 2020 Update 2\\",
+		"C:\\Program Files\\FlexSim 2020 Update 1\\",
+		"C:\\Program Files\\FlexSim 2020\\",
+		"D:\\Program Files\\FlexSim 2020 Update 2\\",
+		"D:\\Program Files\\FlexSim 2020 Update 1\\",
+		"D:\\Program Files\\FlexSim 2020\\",
 	};
 
 	auto paths = std::span{ searchPaths };
@@ -84,7 +127,7 @@ std::string PyPlatform::findFlexSimDir()
 		if (isDirectory(path))
 			return path;
 	}
-	return "C:\\Program Files\\FlexSim 2022 Update 1\\";
+	return "";
 }
 
 

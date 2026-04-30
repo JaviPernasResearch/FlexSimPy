@@ -6,6 +6,12 @@
 #include "PyConverter.h"
 #include <chrono>
 #include <filesystem>
+#include <eh.h>
+#include <fstream>
+#include <ctime>
+
+// Enable asynchronous exception handling required for _set_se_translator
+#pragma comment(linker, "/DEFAULTLIB:msvcrt")
 
 using namespace std::chrono_literals;
 using std::string;
@@ -14,7 +20,33 @@ using std::cin;
 
 namespace FlexSim {
 
- std::string Controller::errorStr;
+// ---------------------------------------------------------------------------
+// Crash-safe file logger — writes to %TEMP%\FlexSimPy_debug.log
+// Flushes on every call so entries survive a hard process crash.
+// ---------------------------------------------------------------------------
+static void fslog(const char* msg)
+{
+    static std::string logPath = []() -> std::string {
+        const char* tmp = getenv("TEMP");
+        if (!tmp) tmp = getenv("TMP");
+        if (!tmp) tmp = ".";
+        return std::string(tmp) + "\\FlexSimPy_debug.log";
+    }();
+
+    std::ofstream f(logPath, std::ios::app);
+    if (!f) return;
+
+    // timestamp
+    auto now = std::chrono::system_clock::now();
+    std::time_t t = std::chrono::system_clock::to_time_t(now);
+    char tbuf[32];
+    std::strftime(tbuf, sizeof(tbuf), "%Y-%m-%d %H:%M:%S", std::localtime(&t));
+
+    f << "[" << tbuf << "] " << msg << "\n";
+    f.flush();
+}
+
+std::string Controller::errorStr;
 FlexSimPy FlexSimPy::inst;
 
 PyMethodDef FlexSimPy::methods[] = {
@@ -40,7 +72,6 @@ PyMethodDef Controller::methods[] = {
     {nullptr, nullptr, 0, nullptr}
 };
 
-
 PyTypeObject FlexSimPy::Controller_Type = {
     .ob_base = PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name = "FlexSimPy.Controller",
@@ -51,30 +82,15 @@ PyTypeObject FlexSimPy::Controller_Type = {
     .tp_methods = Controller::methods,
     .tp_init = &Controller::__init__,
     .tp_new = &Controller::__new__,
-  //  .tp_repr = (reprfunc)myobj_repr,
 };
-
-/*
-PyTypeObject FlexSimPy::PyTreeNode_Type = {
-    .ob_base = PyVarObject_HEAD_INIT(NULL, 0)
-    .tp_name = "FlexSimPy.TreeNode",
-    .tp_basicsize = sizeof(PyTreeNode),
-    .tp_dealloc = (destructor)&PyTreeNode::deallocate,
-  //  .tp_repr = (reprfunc)myobj_repr,
-    .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_doc = "Python object holding a reference to a node in FlexSim's tree",
-    //.tp_new = PyType_GenericNew,
-};
-*/
 
 PyDoc_STRVAR(fsPyDoc, "A module for launching and controlling FlexSim.");
 
 PyModuleDef FlexSimPy::flexSimPyModule = {
     PyModuleDef_HEAD_INIT,
-    "FlexSimPy",   /* name of module */
-    fsPyDoc, /* module documentation, may be NULL */
-    -1,       /* size of per-interpreter state of the module,
-                 or -1 if the module keeps state in global variables. */
+    "FlexSimPy",
+    fsPyDoc,
+    -1,
     methods
 };
 
@@ -94,7 +110,6 @@ void FlexSimPy::checkBindToLoadedApp()
 
 PyObject* FlexSimPy::launch(PyObject* self, PyObject* args, PyObject* kwargs)
 {
-
     if (inProcessController != nullptr) {
         PyErr_SetString(PyExc_RuntimeError, "You cannot launch multiple in-process FlexSim controllers");
         return nullptr;
@@ -103,7 +118,6 @@ PyObject* FlexSimPy::launch(PyObject* self, PyObject* args, PyObject* kwargs)
         const char* userArgs = "";
         int concurrencyType = Controller::LAUNCH_ASYNCHRONOUS;
         Controller* controller = PyObject_New(Controller, &Controller_Type);
-        //PyObject_Init((PyObject*)controller, &Controller_Type);
         inProcessController = controller;
         Controller::__init__((PyObject*)controller, nullptr, nullptr);
         Py_INCREF(inProcessController);
@@ -111,12 +125,7 @@ PyObject* FlexSimPy::launch(PyObject* self, PyObject* args, PyObject* kwargs)
         bool showGUI = false;
         bool evaluationLicense = false;
         const char* keywords[] = {
-            "concurrency",
-            "programDir",
-            "args",
-            "showGUI",
-            "evaluationLicense",
-            nullptr
+            "concurrency", "programDir", "args", "showGUI", "evaluationLicense", nullptr
         };
         const char* dllDirCStr = "";
         PyArg_ParseTupleAndKeywords(args, kwargs, "|isspp", (char**)keywords, &concurrencyType, &dllDirCStr,
@@ -126,33 +135,82 @@ PyObject* FlexSimPy::launch(PyObject* self, PyObject* args, PyObject* kwargs)
         if (dllDir[0] == 0)
             dllDir = pyPlatform.findFlexSimDir();
 
-        controller->concurrencyType = concurrencyType;
+        if (dllDir.empty()) {
+            inProcessController = nullptr;
+            PyErr_SetString(PyExc_RuntimeError, "FlexSim installation not found. Please specify programDir manually.");
+            return nullptr;
+        }
 
+        { string msg = "launch(): using FlexSim dir: " + dllDir; fslog(msg.c_str()); }
+
+        controller->concurrencyType = concurrencyType;
         pyPlatform.setDllDirectory(dllDir.c_str());
         flexSimApp = &FlexSimApplication::getInstance();
 
-        int flags = 0;
         string prefix = "";
         if (!strstr(userArgs, "maintenance ") && (!showGUI || evaluationLicense))
             prefix.assign("/maintenance ").append(showGUI ? "" : "nogui_").append(evaluationLicense ? "evaluationlicense" : "").append(" ");
         string argStr = prefix + userArgs;
-        auto* platform = &FlexSimApplication::getPlatform();
+
         if (concurrencyType == Controller::LAUNCH_ASYNCHRONOUS) {
             std::mutex mutex;
             bool isInitialized = false;
             std::unique_lock<std::mutex> lock(mutex);
             std::condition_variable condVar;
-            controller->flexSimThread = std::thread([this, argStr, &mutex, &isInitialized, &condVar]() {
+            controller->flexSimThread = std::thread([this, controller, argStr, &mutex, &isInitialized, &condVar]() {
                 std::unique_lock<std::mutex> lock(mutex);
-                flexSimApp->initialize(argStr.c_str(), 0, 0);
-                isInitialized = true;
-                auto& platform = flexSimApp->getPlatform();
-                auto& messageQueue = platform.assertThreadMessageQueue(platform.getMainThreadID());
-                condVar.notify_all();
-                lock.unlock();
-                messageQueue.runLoop();
+                _set_se_translator([](unsigned int code, EXCEPTION_POINTERS*) {
+                    char buf[64];
+                    snprintf(buf, sizeof(buf), "SEH exception in flexSimThread: 0x%08X", code);
+                    fslog(buf);
+                    throw std::runtime_error(buf);
+                });
+                try {
+                    fslog("flexSimThread: calling initialize()");
+                    flexSimApp->initialize(argStr.c_str(), 0, 0);
+                    fslog("flexSimThread: initialize() done, entering runLoop()");
+                    isInitialized = true;
+                    auto& platform = flexSimApp->getPlatform();
+                    auto& messageQueue = platform.assertThreadMessageQueue(platform.getMainThreadID());
+                    condVar.notify_all();
+                    lock.unlock();
+                    messageQueue.runLoop();
+                    fslog("flexSimThread: runLoop() returned normally");
+                }
+                catch (const std::exception& e) {
+                    string msg = string("flexSimThread: caught std::exception: ") + e.what();
+                    fslog(msg.c_str());
+                    controller->threadException = std::current_exception();
+                    isInitialized = true;
+                    condVar.notify_all();
+                    lock.unlock();
+                }
+                catch (...) {
+                    fslog("flexSimThread: caught unknown exception");
+                    controller->threadException = std::current_exception();
+                    isInitialized = true;
+                    condVar.notify_all();
+                    lock.unlock();
+                }
             });
             condVar.wait(lock, [&]() { return isInitialized; });
+
+            if (controller->threadException) {
+                if (controller->flexSimThread.joinable())
+                    controller->flexSimThread.join();
+                try {
+                    std::rethrow_exception(controller->threadException);
+                }
+                catch (const std::exception& e) {
+                    Controller::errorStr = string("FlexSim thread error: ") + e.what();
+                }
+                catch (...) {
+                    Controller::errorStr = "Unknown error during FlexSim initialization.";
+                }
+                inProcessController = nullptr;
+                PyErr_SetString(PyExc_RuntimeError, Controller::errorStr.c_str());
+                return nullptr;
+            }
         }
         else {
             flexSimApp->initialize(argStr.c_str(), 0, 0);
@@ -166,7 +224,6 @@ PyObject* FlexSimPy::launch(PyObject* self, PyObject* args, PyObject* kwargs)
 
     Py_RETURN_NONE;
 }
-
 
 PyObject* FlexSimPy::sendToController(PyObject* self, PyObject* args)
 {
@@ -215,8 +272,8 @@ PyObject* Controller::__new__(PyTypeObject* type, PyObject* args, PyObject* kwar
 }
 
 int Controller::__init__(PyObject* self, PyObject* args, PyObject* kwargs)
-{ 
-    new (self) Controller; 
+{
+    new (self) Controller;
     return 0;
 }
 
@@ -255,7 +312,6 @@ treenode Controller::findParameter(const char* name, bool isPerformanceMeasure)
     return nullptr;
 }
 
-
 PyObject* Controller::open(PyObject* args)
 {
     Array a = PyConverter::convertTupleToArray(args);
@@ -266,18 +322,21 @@ PyObject* Controller::open(PyObject* args)
 
 PyObject* Controller::reset(PyObject* args)
 {
+    fslog("Controller::reset()");
     applicationcommand("reset");
+    fslog("Controller::reset() done");
     Py_RETURN_NONE;
 }
 
 PyObject* Controller::run(PyObject* args)
 {
+    fslog("Controller::run()");
     double runSpeed = -1.0;
     PyArg_ParseTuple(args, "d", &runSpeed);
-    if (runSpeed > 0.0) {
+    if (runSpeed > 0.0)
         set(node("MAIN:/project/exec/step"), runSpeed);
-    }
     applicationcommand("run");
+    fslog("Controller::run() done");
     Py_RETURN_NONE;
 }
 
@@ -285,22 +344,25 @@ PyObject* Controller::runToTime(PyObject* args)
 {
     double toTime = -1.0;
     PyArg_ParseTuple(args, "d", &toTime);
+    char buf[64];
+    snprintf(buf, sizeof(buf), "Controller::runToTime(%.4f)", toTime);
+    fslog(buf);
     TreeNode* events = node("MAIN:/project/exec/events");
- 
     while (events->first && events->first->object<FlexSimEvent>()->time < toTime)
         step();
-    
     if (events->first)
         node("MAIN:/project/exec/time")->value = toTime;
-
     if (showingGUI)
         repaintall();
+    fslog("Controller::runToTime() done");
     Py_RETURN_NONE;
 }
 
 PyObject* Controller::stop(PyObject* args)
 {
+    fslog("Controller::stop()");
     applicationcommand("stop");
+    fslog("Controller::stop() done");
     Py_RETURN_NONE;
 }
 
@@ -326,9 +388,9 @@ PyObject* Controller::getParameter(PyObject* args)
         PyErr_SetString(PyExc_RuntimeError, errorStr.c_str());
         return nullptr;
     }
-
     return nullptr;
 }
+
 PyObject* Controller::setParameter(PyObject* args)
 {
     Array a = PyConverter::convertTupleToArray(args);
@@ -339,7 +401,6 @@ PyObject* Controller::setParameter(PyObject* args)
     treenode x = findParameter(a[1].c_str(), false);
     if (x) {
         x->value = a[2];
-
         Py_RETURN_NONE;
     }
     else {
@@ -387,7 +448,6 @@ PyObject* Controller::evaluate(PyObject* args)
     }
     return PyConverter::convertToPyObject(result);
 }
-
 
 PyObject* Controller::send(PyObject* args)
 {
@@ -448,16 +508,7 @@ PyInit_FlexSimPy(void)
         Py_DECREF(m);
         return nullptr;
     }
-    //SpamError = PyErr_NewException("spam.error", nullptr, nullptr);
-    //Py_XINCREF(SpamError);
-    //if (PyModule_AddObject(m, "error", SpamError) < 0) {
-    //    Py_XDECREF(SpamError);
-    //    Py_CLEAR(SpamError);
-    //    Py_DECREF(m);
-    //    return nullptr;
-    //}
-
     return m;
 }
 
-}
+} // namespace FlexSim
